@@ -70,6 +70,15 @@ FILTERS = {
 
 YEAR_ORDER = ['1st Year', '2nd Year', '3rd Year', '4th Year', '5th Year', 'Masters']
 
+# Chart Studio: what the viewer can choose to see
+CHART_TYPES = {
+    'Line graph': 'Track how income, spending or any category changes across years, age groups or over time.',
+    'Scatter plot': 'Explore the relationship between any two numeric variables, with optional colour, size and trend line.',
+    'Radar chart': 'Compare the spending profile of several groups across all expense categories at a glance.',
+}
+LINE_X = {'Year of Study': 'year_of_study', 'Age Group': 'age_group', 'Response date': '_date'}
+DATE_FREQ = {'Day': 'D', 'Week': 'W', 'Month': 'M'}
+
 
 # ---------------------------------------------------------------- Data
 @st.cache_data
@@ -94,6 +103,20 @@ def sort_options(col, values):
     if col == 'year_of_study':
         return sorted(values, key=lambda v: YEAR_ORDER.index(v) if v in YEAR_ORDER else len(YEAR_ORDER))
     return sorted(values, key=str)
+
+
+def rgba(hex_color, alpha):
+    h = hex_color.lstrip('#')
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f'rgba({r},{g},{b},{alpha})'
+
+
+def measure_color(col):
+    if col == 'monthly_income':
+        return INCOME_COLOR
+    if col == 'monthly_spending':
+        return SPEND_COLOR
+    return CATEGORY_COLORS.get(SPEND_MAP.get(col), SLATE)
 
 
 # ---------------------------------------------------------------- Styling
@@ -145,6 +168,13 @@ div[class*="st-key-card"] {{ background: #FFFFFF; border: 1px solid {LINE}; bord
 .ctitle {{ color: {INK}; font-size: 1.02rem; font-weight: 700; margin: 0; letter-spacing: -.005em; }}
 .csub {{ color: {MUTED}; font-size: .82rem; margin: 3px 0 10px; }}
 
+/* Chart studio */
+.studio-label {{ color: {MUTED}; font-size: .74rem; font-weight: 700; letter-spacing: .06em;
+    text-transform: uppercase; margin: 4px 0 6px; }}
+.studio-hint {{ background: {PAPER}; border: 1px solid {LINE}; border-left: 4px solid {GREEN}; border-radius: 8px;
+    padding: 10px 14px; margin: 10px 0 14px; font-size: .86rem; color: {INK}; line-height: 1.5; }}
+.studio-sep {{ height: 1px; background: {LINE}; margin: 6px 0 14px; }}
+
 /* Tabs */
 div[data-baseweb="tab-list"] {{ gap: 6px; border-bottom: 1px solid {LINE}; }}
 button[data-baseweb="tab"] {{ padding: 10px 16px; }}
@@ -185,6 +215,191 @@ def show(fig, height=430):
     fig.update_xaxes(showgrid=False, linecolor='#C9D3D0', ticks='outside', tickcolor='#C9D3D0')
     fig.update_yaxes(gridcolor=GRID, zeroline=False, linecolor='rgba(0,0,0,0)')
     st.plotly_chart(fig, use_container_width=True, theme=None)
+
+
+# ---------------------------------------------------------------- Chart Studio renderers
+def render_line(data):
+    c1, c2, c3 = st.columns([1, 1.5, 1])
+    x_label = c1.selectbox('X-axis', list(LINE_X), key='line_x')
+    measures = c2.multiselect('Measures', list(NUMERIC_LABELS), default=['monthly_income', 'monthly_spending'],
+                              format_func=NUMERIC_LABELS.get, key='line_measures')
+    stat = c3.radio('Statistic', ['Average', 'Median'], horizontal=True, key='line_stat')
+    c4, c5 = st.columns(2)
+    split_label = c4.selectbox('Split into separate lines by (optional)', ['None'] + list(DIMENSIONS),
+                               key='line_split', help='Draws one line per group, using the first measure selected.')
+    freq = 'Week'
+    if x_label == 'Response date':
+        freq = c5.radio('Group dates by', list(DATE_FREQ), index=1, horizontal=True, key='line_freq')
+
+    if not measures:
+        st.info('Select at least one measure to plot.')
+        return
+
+    work = data.copy()
+    if x_label == 'Response date':
+        ts = pd.to_datetime(work['timestamp'], errors='coerce', format='mixed')
+        work['_x'] = ts.dt.to_period(DATE_FREQ[freq]).dt.start_time
+    else:
+        work['_x'] = work[LINE_X[x_label]]
+    work = work.dropna(subset=['_x'])
+    if work.empty:
+        st.info('There is no data to plot for this selection.')
+        return
+
+    agg = 'mean' if stat == 'Average' else 'median'
+
+    def order(idx):
+        return sort_options('year_of_study', idx) if x_label == 'Year of Study' else sorted(idx)
+
+    fig = go.Figure()
+    if split_label == 'None':
+        g = work.groupby('_x')[measures].agg(agg)
+        g = g.reindex(order(g.index))
+        sizes = work.groupby('_x').size().reindex(g.index)
+        for m in measures:
+            fig.add_scatter(x=g.index, y=g[m], mode='lines+markers', name=NUMERIC_LABELS[m],
+                            line=dict(color=measure_color(m), width=3, shape='linear'),
+                            marker=dict(size=8, line=dict(color='#FFFFFF', width=1.5)),
+                            customdata=sizes.values,
+                            hovertemplate='%{x}<br><b>%{y:,.0f} BDT</b> (n=%{customdata})<extra>' + NUMERIC_LABELS[m] + '</extra>')
+        title = f'{stat} of {", ".join(NUMERIC_LABELS[m] for m in measures)} by {x_label.lower()}'
+    else:
+        m = measures[0]
+        split_col = DIMENSIONS[split_label]
+        g = work.groupby(['_x', split_col])[m].agg(agg).unstack(split_col)
+        g = g.reindex(order(g.index))
+        for i, name in enumerate(g.columns):
+            fig.add_scatter(x=g.index, y=g[name], mode='lines+markers', name=str(name), connectgaps=True,
+                            line=dict(color=PALETTE[i % len(PALETTE)], width=2.5),
+                            marker=dict(size=7, line=dict(color='#FFFFFF', width=1)),
+                            hovertemplate='%{x}<br><b>%{y:,.0f} BDT</b><extra>' + str(name) + '</extra>')
+        title = f'{stat} {NUMERIC_LABELS[m].lower()} by {x_label.lower()}, split by {split_label.lower()}'
+        if len(measures) > 1:
+            st.caption(f'Split view shows one measure at a time, so only {NUMERIC_LABELS[m]} is plotted.')
+
+    fig.update_layout(title=title, yaxis_title='Amount (BDT)', xaxis_title=x_label, hovermode='x unified')
+    if x_label != 'Response date':
+        fig.update_xaxes(type='category')
+    show(fig, 480)
+    if len(g) < 2:
+        st.caption('Only one point is available, so no line can be drawn. Widen the filters or change the x-axis.')
+
+
+def render_scatter(data):
+    c1, c2, c3, c4 = st.columns(4)
+    x_var = c1.selectbox('X-axis', list(NUMERIC_LABELS), index=0, format_func=NUMERIC_LABELS.get, key='sc_x')
+    y_var = c2.selectbox('Y-axis', list(NUMERIC_LABELS), index=1, format_func=NUMERIC_LABELS.get, key='sc_y')
+    color_label = c3.selectbox('Colour by', ['None'] + list(DIMENSIONS), key='sc_color')
+    size_var = c4.selectbox('Size by', ['None'] + list(NUMERIC_LABELS), format_func=lambda k: NUMERIC_LABELS.get(k, k),
+                            key='sc_size')
+    o1, o2 = st.columns(2)
+    show_trend = o1.checkbox('Show trend line', value=True, key='sc_trend')
+    show_equal = False
+    if {x_var, y_var} == {'monthly_income', 'monthly_spending'}:
+        show_equal = o2.checkbox('Show spending = income line', value=True, key='sc_equal')
+
+    work = data.copy()
+    cols = list({x_var, y_var, *([] if size_var == 'None' else [size_var])})
+    work = work.dropna(subset=cols)
+    if len(work) < 2:
+        st.info('At least 2 respondents are needed for a scatter plot.')
+        return
+
+    kwargs = dict(x=x_var, y=y_var, opacity=0.65,
+                  labels={**NUMERIC_LABELS},
+                  hover_data=['university_name', 'year_of_study', 'gender'])
+    if color_label != 'None':
+        kwargs.update(color=DIMENSIONS[color_label], color_discrete_sequence=PALETTE)
+        kwargs['labels'][DIMENSIONS[color_label]] = color_label
+    else:
+        kwargs.update(color_discrete_sequence=[RIVER])
+    if size_var != 'None':
+        work['_size'] = work[size_var].clip(lower=0)
+        kwargs.update(size='_size', size_max=18)
+        kwargs['labels']['_size'] = NUMERIC_LABELS[size_var]
+    fig = px.scatter(work, **kwargs)
+    fig.update_traces(marker=dict(line=dict(color='#FFFFFF', width=0.8)))
+    if size_var == 'None':
+        fig.update_traces(marker=dict(size=8, line=dict(color='#FFFFFF', width=0.8)))
+
+    xs, ys = work[x_var], work[y_var]
+    metrics = st.columns(4)
+    metrics[0].metric('Respondents plotted', f'{len(work):,}')
+    if xs.nunique() > 1 and ys.nunique() > 1:
+        slope, intercept = np.polyfit(xs, ys, 1)
+        r = np.corrcoef(xs, ys)[0, 1]
+        metrics[1].metric('Correlation (r)', f'{r:.2f}')
+        metrics[2].metric('R²', f'{r ** 2:.2f}')
+        metrics[3].metric(f'Slope', f'{slope:.2f}', help=f'Change in {NUMERIC_LABELS[y_var]} for each 1 BDT of {NUMERIC_LABELS[x_var]}.')
+        grid_x = np.linspace(xs.min(), xs.max(), 50)
+        if show_trend:
+            fig.add_scatter(x=grid_x, y=slope * grid_x + intercept, mode='lines', name='Trend line',
+                            line=dict(color=INK, width=3), hoverinfo='skip')
+    else:
+        metrics[1].metric('Correlation (r)', 'N/A')
+        st.caption('A trend line needs both variables to vary.')
+    if show_equal:
+        lo, hi = float(min(xs.min(), ys.min())), float(max(xs.max(), ys.max()))
+        fig.add_scatter(x=[lo, hi], y=[lo, hi], mode='lines', name='Spending = income',
+                        line=dict(color=RED, width=2, dash='dash'), hoverinfo='skip')
+
+    fig.update_layout(title=f'{NUMERIC_LABELS[y_var]} vs. {NUMERIC_LABELS[x_var]}',
+                      xaxis_title=f'{NUMERIC_LABELS[x_var]} (BDT)', yaxis_title=f'{NUMERIC_LABELS[y_var]} (BDT)')
+    show(fig, 540)
+    st.caption('Each dot is one respondent. Correlation shows association, not cause.')
+
+
+def render_radar(data):
+    c1, c2 = st.columns([1, 1])
+    dim_label = c1.selectbox('Compare groups in', list(DIMENSIONS), key='rad_dim')
+    mode = c2.radio('Show', ['Average spend (BDT)', 'Share of spending (%)', 'Index (highest group = 100)'],
+                    horizontal=True, key='rad_mode')
+    dim_col = DIMENSIONS[dim_label]
+    counts = data[dim_col].dropna().value_counts()
+    if counts.empty:
+        st.info('There is no data to plot for this selection.')
+        return
+    options = sort_options(dim_col, list(counts.index))
+    default = [g for g in counts.index[:3]]
+    chosen = st.multiselect('Groups to compare (up to 6)', options, default=sort_options(dim_col, default),
+                            max_selections=6, key=f'rad_groups_{dim_col}',
+                            format_func=lambda g: f'{g}  (n={counts[g]})')
+    if len(chosen) < 1:
+        st.info('Pick at least one group to draw the radar chart.')
+        return
+
+    prof = data[data[dim_col].isin(chosen)].groupby(dim_col)[spend_cols].mean().rename(columns=SPEND_MAP)
+    prof = prof.reindex(chosen)
+    if mode.startswith('Share'):
+        prof = prof.div(prof.sum(axis=1).where(lambda s: s > 0), axis=0) * 100
+        suffix = '%'
+    elif mode.startswith('Index'):
+        prof = prof.div(prof.max().replace(0, np.nan), axis=1) * 100
+        suffix = ''
+    else:
+        suffix = ' BDT'
+
+    theta = list(prof.columns)
+    fig = go.Figure()
+    for i, (name, row) in enumerate(prof.iterrows()):
+        color = PALETTE[i % len(PALETTE)]
+        vals = [float(v) if pd.notna(v) else 0 for v in row.values]
+        fig.add_trace(go.Scatterpolar(
+            r=vals + vals[:1], theta=theta + theta[:1], name=f'{name} (n={counts[name]})',
+            fill='toself', fillcolor=rgba(color, 0.18), line=dict(color=color, width=2.5),
+            marker=dict(size=6), hovertemplate='%{theta}<br><b>%{r:,.1f}' + suffix + '</b><extra>' + str(name) + '</extra>'))
+    radial = dict(gridcolor=GRID, linecolor=GRID, tickfont=dict(size=10, color=MUTED), showline=False)
+    if mode.startswith('Index'):
+        radial['range'] = [0, 105]
+    fig.update_layout(
+        title=f'Spending profile by {dim_label.lower()}',
+        polar=dict(bgcolor='#FFFFFF', radialaxis=radial,
+                   angularaxis=dict(gridcolor=GRID, linecolor=LINE, tickfont=dict(size=11, color=INK))))
+    show(fig, 560)
+    with st.expander('View the numbers behind the radar'):
+        st.dataframe(prof.round(1), use_container_width=True)
+    st.caption('Groups with a low n can look extreme by chance. Use Share or Index to compare shapes '
+               'rather than absolute amounts.')
 
 
 # ---------------------------------------------------------------- Sidebar filters
@@ -284,8 +499,8 @@ st.markdown(
 st.write('')
 
 # ---------------------------------------------------------------- Tabs
-tab_over, tab_exp, tab_dist, tab_heat, tab_ana, tab_data = st.tabs(
-    ['Overview', 'Expenses', 'Distributions', 'Correlation & heatmaps', 'Analytics', 'Data'])
+tab_over, tab_studio, tab_exp, tab_dist, tab_heat, tab_ana, tab_data = st.tabs(
+    ['Overview', 'Chart Studio', 'Expenses', 'Distributions', 'Correlation & heatmaps', 'Analytics', 'Data'])
 
 with tab_over:
     p1, p2, p3 = st.columns(3)
@@ -356,6 +571,20 @@ with tab_over:
         fig.update_traces(textposition='outside', cliponaxis=False)
         fig.update_layout(bargap=0.3)
         show(fig)
+
+with tab_studio:
+    with st.container(key='card_studio'):
+        card_head('Chart Studio', 'Choose what you want to see, then fine-tune it. Sidebar filters apply to every chart.')
+        st.markdown('<div class="studio-label">What would you like to see?</div>', unsafe_allow_html=True)
+        chart_type = st.segmented_control('Chart type', list(CHART_TYPES), default='Line graph',
+                                          key='studio_type', label_visibility='collapsed') or 'Line graph'
+        st.markdown(f'<div class="studio-hint">{CHART_TYPES[chart_type]}</div>', unsafe_allow_html=True)
+        if chart_type == 'Line graph':
+            render_line(filtered_df)
+        elif chart_type == 'Scatter plot':
+            render_scatter(filtered_df)
+        else:
+            render_radar(filtered_df)
 
 with tab_exp:
     with st.container(key='card_category'):
