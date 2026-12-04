@@ -173,7 +173,6 @@ div[class*="st-key-card"] {{ background: #FFFFFF; border: 1px solid {LINE}; bord
     text-transform: uppercase; margin: 4px 0 6px; }}
 .studio-hint {{ background: {PAPER}; border: 1px solid {LINE}; border-left: 4px solid {GREEN}; border-radius: 8px;
     padding: 10px 14px; margin: 10px 0 14px; font-size: .86rem; color: {INK}; line-height: 1.5; }}
-.studio-sep {{ height: 1px; background: {LINE}; margin: 6px 0 14px; }}
 
 /* Tabs */
 div[data-baseweb="tab-list"] {{ gap: 6px; border-bottom: 1px solid {LINE}; }}
@@ -258,7 +257,7 @@ def render_line(data):
         sizes = work.groupby('_x').size().reindex(g.index)
         for m in measures:
             fig.add_scatter(x=g.index, y=g[m], mode='lines+markers', name=NUMERIC_LABELS[m],
-                            line=dict(color=measure_color(m), width=3, shape='linear'),
+                            line=dict(color=measure_color(m), width=3),
                             marker=dict(size=8, line=dict(color='#FFFFFF', width=1.5)),
                             customdata=sizes.values,
                             hovertemplate='%{x}<br><b>%{y:,.0f} BDT</b> (n=%{customdata})<extra>' + NUMERIC_LABELS[m] + '</extra>')
@@ -290,8 +289,8 @@ def render_scatter(data):
     x_var = c1.selectbox('X-axis', list(NUMERIC_LABELS), index=0, format_func=NUMERIC_LABELS.get, key='sc_x')
     y_var = c2.selectbox('Y-axis', list(NUMERIC_LABELS), index=1, format_func=NUMERIC_LABELS.get, key='sc_y')
     color_label = c3.selectbox('Colour by', ['None'] + list(DIMENSIONS), key='sc_color')
-    size_var = c4.selectbox('Size by', ['None'] + list(NUMERIC_LABELS), format_func=lambda k: NUMERIC_LABELS.get(k, k),
-                            key='sc_size')
+    size_var = c4.selectbox('Size by', ['None'] + list(NUMERIC_LABELS),
+                            format_func=lambda k: NUMERIC_LABELS.get(k, k), key='sc_size')
     o1, o2 = st.columns(2)
     show_trend = o1.checkbox('Show trend line', value=True, key='sc_trend')
     show_equal = False
@@ -305,8 +304,7 @@ def render_scatter(data):
         st.info('At least 2 respondents are needed for a scatter plot.')
         return
 
-    kwargs = dict(x=x_var, y=y_var, opacity=0.65,
-                  labels={**NUMERIC_LABELS},
+    kwargs = dict(x=x_var, y=y_var, opacity=0.65, labels={**NUMERIC_LABELS},
                   hover_data=['university_name', 'year_of_study', 'gender'])
     if color_label != 'None':
         kwargs.update(color=DIMENSIONS[color_label], color_discrete_sequence=PALETTE)
@@ -330,7 +328,8 @@ def render_scatter(data):
         r = np.corrcoef(xs, ys)[0, 1]
         metrics[1].metric('Correlation (r)', f'{r:.2f}')
         metrics[2].metric('R²', f'{r ** 2:.2f}')
-        metrics[3].metric(f'Slope', f'{slope:.2f}', help=f'Change in {NUMERIC_LABELS[y_var]} for each 1 BDT of {NUMERIC_LABELS[x_var]}.')
+        metrics[3].metric('Slope', f'{slope:.2f}',
+                          help=f'Change in {NUMERIC_LABELS[y_var]} for each 1 BDT of {NUMERIC_LABELS[x_var]}.')
         grid_x = np.linspace(xs.min(), xs.max(), 50)
         if show_trend:
             fig.add_scatter(x=grid_x, y=slope * grid_x + intercept, mode='lines', name='Trend line',
@@ -350,7 +349,7 @@ def render_scatter(data):
 
 
 def render_radar(data):
-    c1, c2 = st.columns([1, 1])
+    c1, c2 = st.columns(2)
     dim_label = c1.selectbox('Compare groups in', list(DIMENSIONS), key='rad_dim')
     mode = c2.radio('Show', ['Average spend (BDT)', 'Share of spending (%)', 'Index (highest group = 100)'],
                     horizontal=True, key='rad_mode')
@@ -360,7 +359,7 @@ def render_radar(data):
         st.info('There is no data to plot for this selection.')
         return
     options = sort_options(dim_col, list(counts.index))
-    default = [g for g in counts.index[:3]]
+    default = list(counts.index[:3])
     chosen = st.multiselect('Groups to compare (up to 6)', options, default=sort_options(dim_col, default),
                             max_selections=6, key=f'rad_groups_{dim_col}',
                             format_func=lambda g: f'{g}  (n={counts[g]})')
@@ -387,7 +386,8 @@ def render_radar(data):
         fig.add_trace(go.Scatterpolar(
             r=vals + vals[:1], theta=theta + theta[:1], name=f'{name} (n={counts[name]})',
             fill='toself', fillcolor=rgba(color, 0.18), line=dict(color=color, width=2.5),
-            marker=dict(size=6), hovertemplate='%{theta}<br><b>%{r:,.1f}' + suffix + '</b><extra>' + str(name) + '</extra>'))
+            marker=dict(size=6),
+            hovertemplate='%{theta}<br><b>%{r:,.1f}' + suffix + '</b><extra>' + str(name) + '</extra>'))
     radial = dict(gridcolor=GRID, linecolor=GRID, tickfont=dict(size=10, color=MUTED), showline=False)
     if mode.startswith('Index'):
         radial['range'] = [0, 105]
@@ -861,3 +861,4 @@ with tab_data:
         st.dataframe(filtered_df, use_container_width=True, hide_index=True)
         st.download_button('Download filtered data (CSV)', filtered_df.to_csv(index=False).encode('utf-8-sig'),
                            'filtered_student_survey.csv', 'text/csv')
+       
