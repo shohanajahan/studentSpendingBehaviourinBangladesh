@@ -1,4 +1,5 @@
 import streamlit as st
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -283,8 +284,8 @@ st.markdown(
 st.write('')
 
 # ---------------------------------------------------------------- Tabs
-tab_over, tab_exp, tab_dist, tab_heat, tab_data = st.tabs(
-    ['Overview', 'Expenses', 'Distributions', 'Correlation & heatmaps', 'Data'])
+tab_over, tab_exp, tab_dist, tab_heat, tab_ana, tab_data = st.tabs(
+    ['Overview', 'Expenses', 'Distributions', 'Correlation & heatmaps', 'Analytics', 'Data'])
 
 with tab_over:
     p1, p2, p3 = st.columns(3)
@@ -492,6 +493,138 @@ with tab_heat:
         fig.update_traces(xgap=2, ygap=2)
         show(fig, max(420, 34 * len(table) + 180))
         st.caption('Blank cells mean no respondents in that combination. Treat small groups (low n) with caution.')
+
+with tab_ana:
+    # ---- 1. Group scorecard
+    with st.container(key='card_score'):
+        card_head('Group scorecard', 'Key statistics for each group. Small groups (low n) can mislead.')
+        c1, c2 = st.columns(2)
+        sc_label = c1.selectbox('Group by', list(DIMENSIONS), key='sc_dim')
+        sort_by = c2.selectbox('Sort by', ['Students', 'Avg income', 'Avg spending', 'Avg savings',
+                                           'Spending / income (%)', 'Overspending (%)'], key='sc_sort')
+        sc_col = DIMENSIONS[sc_label]
+        d = filtered_df.assign(_sav=filtered_df['monthly_income'] - filtered_df['monthly_spending'],
+                               _over=filtered_df['monthly_spending'] > filtered_df['monthly_income'])
+        score = d.groupby(sc_col).agg(**{
+            'Students': ('monthly_income', 'size'),
+            'Avg income': ('monthly_income', 'mean'), 'Median income': ('monthly_income', 'median'),
+            'Avg spending': ('monthly_spending', 'mean'), 'Median spending': ('monthly_spending', 'median'),
+            'Avg savings': ('_sav', 'mean'), 'Overspending (%)': ('_over', 'mean')})
+        score['Overspending (%)'] *= 100
+        score['Spending / income (%)'] = (score['Avg spending'] / score['Avg income'] * 100).replace(
+            [np.inf, -np.inf], np.nan)
+        score = score.sort_values(sort_by, ascending=False).round(1)
+        score.index.name = sc_label
+        st.dataframe(score, use_container_width=True, column_config={
+            'Overspending (%)': st.column_config.ProgressColumn(format='%.0f%%', min_value=0, max_value=100),
+            'Avg income': st.column_config.NumberColumn(format='%,.0f'),
+            'Median income': st.column_config.NumberColumn(format='%,.0f'),
+            'Avg spending': st.column_config.NumberColumn(format='%,.0f'),
+            'Median spending': st.column_config.NumberColumn(format='%,.0f'),
+            'Avg savings': st.column_config.NumberColumn(format='%,.0f')})
+        st.download_button('Download scorecard (CSV)', score.to_csv().encode('utf-8-sig'),
+                           'group_scorecard.csv', 'text/csv')
+
+    # ---- 2. Savings behaviour
+    with st.container(key='card_savings'):
+        card_head('Savings behaviour', 'Savings rate = (income - spending) / income. Capped at ±100% for readability.')
+        rate_df = filtered_df[filtered_df['monthly_income'] > 0].copy()
+        if rate_df.empty:
+            st.info('No respondents with a positive income in the current selection.')
+        else:
+            rate_df['Savings rate (%)'] = ((rate_df['monthly_income'] - rate_df['monthly_spending'])
+                                           / rate_df['monthly_income'] * 100).clip(-100, 100)
+            bands = pd.cut(rate_df['Savings rate (%)'], [-np.inf, 0, 20, np.inf], right=False,
+                           labels=['Overspending', 'Saving under 20%', 'Saving 20% or more'])
+            share = bands.value_counts(normalize=True).reindex(bands.cat.categories).fillna(0) * 100
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric('Overspending', f'{share.iloc[0]:.0f}%')
+            m2.metric('Saving under 20%', f'{share.iloc[1]:.0f}%')
+            m3.metric('Saving 20% or more', f'{share.iloc[2]:.0f}%')
+            m4.metric('Median savings rate', f'{rate_df["Savings rate (%)"].median():.0f}%')
+            fig = px.histogram(rate_df, x='Savings rate (%)', nbins=30, color_discrete_sequence=[GREEN],
+                               title='How savings rates are spread across students')
+            fig.add_vline(x=0, line_dash='dash', line_color=RED)
+            fig.update_layout(yaxis_title='Students', bargap=0.05)
+            show(fig, 380)
+
+    # ---- 3. Income bands
+    with st.container(key='card_bands'):
+        card_head('Income bands', 'Students split into four equal-sized groups by monthly income')
+        if len(filtered_df) < 8:
+            st.info('At least 8 respondents are needed to build income bands.')
+        else:
+            q = filtered_df.copy()
+            q['Income band'] = pd.qcut(q['monthly_income'].rank(method='first'), 4,
+                                       labels=['Q1 (lowest)', 'Q2', 'Q3', 'Q4 (highest)'])
+            qa = q.groupby('Income band', observed=True).agg(
+                inc=('monthly_income', 'mean'), sp=('monthly_spending', 'mean')).reset_index()
+            qa['Spending / income (%)'] = qa['sp'] / qa['inc'] * 100
+            b1, b2 = st.columns(2)
+            with b1:
+                fig = px.bar(qa, x='Income band', y='Spending / income (%)', text_auto='.0f',
+                             color_discrete_sequence=[PLUM], title='Share of income spent')
+                fig.update_traces(textposition='outside', cliponaxis=False)
+                fig.update_layout(bargap=0.35)
+                show(fig, 380)
+            with b2:
+                mixq = q.groupby('Income band', observed=True)[spend_cols].mean()
+                mixq = mixq.div(mixq.sum(axis=1).where(lambda s: s > 0), axis=0) * 100
+                mixq = mixq.rename(columns=SPEND_MAP).reset_index().melt(
+                    id_vars='Income band', var_name='Expense Category', value_name='Share (%)')
+                fig = px.bar(mixq, x='Income band', y='Share (%)', color='Expense Category',
+                             color_discrete_map=CATEGORY_COLORS, title='How the spending mix shifts')
+                fig.update_layout(bargap=0.35, showlegend=False)
+                show(fig, 380)
+            st.caption('Lower bands usually spend a larger share of income. Check whether that holds here.')
+
+    # ---- 4. Income-spending relationship
+    with st.container(key='card_trend'):
+        card_head('Income and spending relationship', 'Fitted line shows how spending changes as income rises')
+        xs, ys = filtered_df['monthly_income'], filtered_df['monthly_spending']
+        if len(filtered_df) < 3 or xs.nunique() < 2:
+            st.info('At least 3 respondents with different incomes are needed to fit a trend.')
+        else:
+            slope, intercept = np.polyfit(xs, ys, 1)
+            r2 = np.corrcoef(xs, ys)[0, 1] ** 2
+            t1, t2, t3 = st.columns(3)
+            t1.metric('Extra spending per 1,000 BDT income', f'{slope * 1000:,.0f} BDT')
+            t2.metric('Fit quality (R²)', f'{r2:.2f}')
+            t3.metric('Spending at zero income', f'{intercept:,.0f} BDT')
+            grid_x = np.linspace(xs.min(), xs.max(), 50)
+            fig = go.Figure()
+            fig.add_scatter(x=xs, y=ys, mode='markers', name='Students',
+                            marker=dict(color=RIVER, opacity=0.45, size=6),
+                            hovertemplate='Income %{x:,.0f}<br>Spending %{y:,.0f}<extra></extra>')
+            fig.add_scatter(x=grid_x, y=slope * grid_x + intercept, mode='lines', name='Fitted trend',
+                            line=dict(color=GREEN, width=3))
+            fig.add_scatter(x=grid_x, y=grid_x, mode='lines', name='Spending = income',
+                            line=dict(color=RED, width=2, dash='dash'))
+            fig.update_layout(xaxis_title='Monthly income (BDT)', yaxis_title='Monthly spending (BDT)')
+            show(fig, 440)
+            st.caption('Points above the dashed line spend more than they earn. '
+                       'R² near 1 means income explains most of the variation in spending.')
+
+    # ---- 5. Outliers
+    with st.container(key='card_outliers'):
+        card_head('Outlier finder', 'Flags values far outside the typical range (1.5 × IQR rule)')
+        o_metric = st.selectbox('Check variable', list(NUMERIC_LABELS), index=1,
+                                format_func=NUMERIC_LABELS.get, key='out_metric')
+        s = filtered_df[o_metric]
+        q1, q3 = s.quantile(.25), s.quantile(.75)
+        iqr = q3 - q1
+        low_cut, high_cut = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+        flagged = filtered_df[(s < low_cut) | (s > high_cut)].sort_values(o_metric, ascending=False)
+        o1, o2, o3 = st.columns(3)
+        o1.metric('Outliers found', f'{len(flagged)}', f'{len(flagged) / len(filtered_df) * 100:.1f}% of students',
+                  delta_color='off')
+        o2.metric('Lower limit', f'{max(low_cut, 0):,.0f} BDT')
+        o3.metric('Upper limit', f'{high_cut:,.0f} BDT')
+        if flagged.empty:
+            st.success('No outliers under this rule.')
+        else:
+            st.dataframe(flagged, use_container_width=True, hide_index=True, height=260)
+            st.caption('Review these rows before drawing conclusions: they may be typing errors or genuine extremes.')
 
 with tab_data:
     with st.container(key='card_data'):
