@@ -112,7 +112,11 @@ if load_error:
 
 missing_required = [c for c in REQUIRED_COLS if c not in df.columns]
 if missing_required:
-    st.error(f'The CSV must contain these columns: {", ".join(missing_required)}')
+    st.error(
+        'This dashboard requires its two core measures to calculate the existing KPIs and analyses: '
+        + ', '.join(missing_required)
+        + '. Add these columns to cleaned_student_survey.csv, then reload the app.'
+    )
     st.stop()
 
 # Keep only what the CSV actually contains, so a missing column never crashes the app
@@ -463,11 +467,19 @@ def render_radar(data):
 # ---------------------------------------------------------------- Sidebar: visualisation chooser + filters
 RANGES = {}
 BOUNDS = {}
-for _col, _label in {'monthly_income': 'Monthly Income (BDT)', 'monthly_spending': 'Monthly Spending (BDT)'}.items():
-    _s = df[_col].dropna()
+RANGE_LABELS = {
+    'monthly_income': 'Monthly Income (BDT)',
+    'monthly_spending': 'Monthly Spending (BDT)',
+    **{col: f'{SPEND_MAP[col]} (BDT)' for col in spend_cols},
+}
+for _col, _label in RANGE_LABELS.items():
+    if _col not in df.columns:
+        continue
+    _s = pd.to_numeric(df[_col], errors='coerce').dropna()
     if not _s.empty:
         RANGES[_col] = _label
-        BOUNDS[_col] = (int(_s.min() // 1), int(-(-_s.max() // 1)))
+        _low, _high = float(_s.min()), float(_s.max())
+        BOUNDS[_col] = (int(np.floor(_low)), int(np.ceil(_high)))
 
 
 def reset_filters():
@@ -482,7 +494,15 @@ st.sidebar.markdown('<div class="side-title">Visualizations</div>'
                     unsafe_allow_html=True)
 chosen_sections = st.sidebar.multiselect('Sections to display', SECTIONS, default=SECTIONS,
                                          key='sections', placeholder='Pick at least one section')
-shown_sections = [s for s in SECTIONS if s in chosen_sections]
+shown_sections = [section for section in SECTIONS if section in chosen_sections]
+
+# Let users enable/disable the interactive Chart Studio plot types independently.
+enabled_chart_types = st.sidebar.multiselect(
+    'Chart types available in Chart Studio',
+    list(CHART_TYPES),
+    default=list(CHART_TYPES),
+    key='enabled_chart_types',
+)
 st.sidebar.divider()
 
 st.sidebar.markdown('<div class="side-title">Filters</div>'
@@ -508,7 +528,11 @@ for col, label in RANGES.items():
     low, high = BOUNDS[col]
     if low < high:
         st.session_state.setdefault(f'r_{col}', (low, high))
-        ranges[col] = st.sidebar.slider(label, low, high, key=f'r_{col}')
+        if col in ('monthly_income', 'monthly_spending'):
+            ranges[col] = st.sidebar.slider(label, low, high, key=f'r_{col}')
+        else:
+            with st.sidebar.expander('Expense category ranges'):
+                ranges[col] = st.slider(label, low, high, key=f'r_{col}')
 
 if dropped:
     with st.sidebar.expander('Columns not found in the CSV'):
@@ -669,19 +693,31 @@ if 'Chart Studio' in tabs:
         with st.container(key='card_studio'):
             card_head('Chart Studio',
                       'Choose what you want to see, then fine-tune it. Sidebar filters apply to every chart.')
-            available_types = [t for t in CHART_TYPES
-                               if not (t == 'Line graph' and not LINE_X)
-                               and not (t == 'Radar chart' and (len(spend_cols) < 3 or not DIMENSIONS))]
-            st.markdown('<div class="studio-label">What would you like to see?</div>', unsafe_allow_html=True)
-            chart_type = st.segmented_control('Chart type', available_types, default=available_types[0],
-                                              key='studio_type', label_visibility='collapsed') or available_types[0]
-            st.markdown(f'<div class="studio-hint">{CHART_TYPES[chart_type]}</div>', unsafe_allow_html=True)
-            if chart_type == 'Line graph':
-                render_line(filtered_df)
-            elif chart_type == 'Scatter plot':
-                render_scatter(filtered_df)
+            available_types = [
+                chart for chart in CHART_TYPES
+                if chart in enabled_chart_types
+                and not (chart == 'Line graph' and not LINE_X)
+                and not (chart == 'Radar chart' and (len(spend_cols) < 3 or not DIMENSIONS))
+            ]
+            if not available_types:
+                st.info('No Chart Studio chart types are enabled or supported by the available CSV columns. '
+                        'Enable a chart type in the sidebar, or check the optional columns in your dataset.')
             else:
-                render_radar(filtered_df)
+                st.markdown('<div class="studio-label">What would you like to see?</div>', unsafe_allow_html=True)
+                default_chart = st.session_state.get('studio_type')
+                if default_chart not in available_types:
+                    default_chart = available_types[0]
+                chart_type = st.segmented_control(
+                    'Chart type', available_types, default=default_chart,
+                    key='studio_type', label_visibility='collapsed'
+                ) or available_types[0]
+                st.markdown(f'<div class="studio-hint">{CHART_TYPES[chart_type]}</div>', unsafe_allow_html=True)
+                if chart_type == 'Line graph':
+                    render_line(filtered_df)
+                elif chart_type == 'Scatter plot':
+                    render_scatter(filtered_df)
+                elif chart_type == 'Radar chart':
+                    render_radar(filtered_df)
 
 if 'Expenses' in tabs:
     with tabs['Expenses']:
