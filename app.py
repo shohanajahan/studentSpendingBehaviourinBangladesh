@@ -30,7 +30,16 @@ import plotly.graph_objects as go
 import streamlit as st
 
 st.set_page_config(layout="wide", page_title="Interactive Analytics Dashboard", page_icon="📊")
-
+st.markdown(
+    """
+    <style>
+    [data-testid="stSidebar"] * {
+        color: #000000 !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
 # ----------------------------------------------------------------------------
 # Constants
 # ----------------------------------------------------------------------------
