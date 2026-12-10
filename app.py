@@ -33,8 +33,18 @@ st.set_page_config(layout="wide", page_title="Interactive Analytics Dashboard", 
 st.markdown(
     """
     <style>
-    [data-testid="stSidebar"] * {
+    [data-testid="stSidebar"] p,
+    [data-testid="stSidebar"] span,
+    [data-testid="stSidebar"] label,
+    [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2,
+    [data-testid="stSidebar"] h3,
+    [data-testid="stSidebar"] small {
         color: #000000 !important;
+        opacity: 1 !important;
+    }
+    [data-testid="stSidebar"] [data-baseweb="select"] * {
+        color: #ffffff !important;
     }
     </style>
     """,
