@@ -33,6 +33,7 @@ st.set_page_config(layout="wide", page_title="Interactive Analytics Dashboard", 
 st.markdown(
     """
     <style>
+    /* সাইডবারের লেখা কালো করার জন্য */
     [data-testid="stSidebar"] p,
     [data-testid="stSidebar"] span,
     [data-testid="stSidebar"] label,
@@ -45,6 +46,13 @@ st.markdown(
     }
     [data-testid="stSidebar"] [data-baseweb="select"] * {
         color: #ffffff !important;
+    }
+
+    /* সব চার্টের (Plotly) ভেতরের অক্ষ, লেজেন্ড এবং লেবেলের লেখা গাঢ় কালো করার জন্য */
+    .js-plotly-plot .plotly text {
+        fill: #000000 !important;
+        color: #000000 !important;
+        opacity: 1 !important;
     }
     </style>
     """,
