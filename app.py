@@ -1,616 +1,596 @@
 import re
-
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-# ─────────────────────────────────────────────────────────────────────────────
-# PAGE CONFIG & THEME
-# ─────────────────────────────────────────────────────────────────────────────
+# ==========================================================
+# UNIVERSITY STUDENT SPENDING BEHAVIOR DASHBOARD
+# Save this file as app.py
+# Run: streamlit run app.py
+# ==========================================================
+
 st.set_page_config(
-    page_title="University Student Survey Dashboard",
+    page_title="Student Spending Analytics",
     page_icon="🎓",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-PALETTE = ["#4F46E5", "#06B6D4", "#F59E0B", "#10B981", "#EF4444", "#8B5CF6", "#EC4899", "#14B8A6"]
-AUTO = "Auto (sum of spending categories)"
-NONE = "— None —"
-INCOME_LABEL = "Income bracket"
-TOTAL = "computed_total_spending"
+COLORS = [
+    "#4F46E5", "#06B6D4", "#F59E0B", "#10B981",
+    "#EF4444", "#8B5CF6", "#EC4899", "#14B8A6",
+]
+AUTO_TOTAL = "Auto-calculate from selected categories"
+NO_COLUMN = "— None —"
 
 st.markdown(
     """
     <style>
-    .block-container {padding-top: 1.4rem; padding-bottom: 3rem; max-width: 1600px;}
-    .hero {background: linear-gradient(120deg, #4F46E5 0%, #06B6D4 100%);
-           padding: 1.4rem 1.8rem; border-radius: 16px; margin-bottom: 1.2rem;}
-    .hero h1 {color: #FFFFFF; margin: 0; font-size: 2rem; padding: 0;}
-    .hero p {color: #E0F2FE; margin: .3rem 0 0 0; font-size: 1rem;}
-    div[data-testid="stMetric"] {background: #FFFFFF; border: 1px solid #E5E7EB;
-           border-left: 5px solid #4F46E5; border-radius: 12px; padding: 14px 18px;
-           box-shadow: 0 1px 3px rgba(16,24,40,.08);}
-    div[data-testid="stMetricLabel"] * {color: #6B7280 !important; font-weight: 600;}
-    div[data-testid="stMetricValue"] * {color: #111827 !important;}
-    .stTabs [data-baseweb="tab-list"] {gap: 6px;}
-    .stTabs [data-baseweb="tab"] {border-radius: 10px 10px 0 0; padding: 8px 16px; font-weight: 600;}
+    .block-container {padding-top: 1.3rem; max-width: 1600px;}
+    .hero {
+        background: linear-gradient(120deg,#312E81,#4F46E5,#0891B2);
+        padding: 28px; border-radius: 18px; margin-bottom: 22px;
+    }
+    .hero h1 {color: white; margin: 0; font-size: 32px;}
+    .hero p {color: #E0F2FE; margin: 8px 0 0 0; font-size: 16px;}
+    div[data-testid="stMetric"] {
+        background: white; border: 1px solid #E5E7EB;
+        border-left: 5px solid #4F46E5; border-radius: 12px;
+        padding: 14px 17px; box-shadow: 0 2px 5px rgba(0,0,0,.04);
+    }
     </style>
     <div class="hero">
-        <h1>🎓 University Student Survey Dashboard</h1>
-        <p>Explore interactive analytics of the survey dataset — filter, compare and export in real time.</p>
+      <h1>🎓 University Student Spending Analytics</h1>
+      <p>Explore student income, expenses, spending patterns and financial behavior.</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
+# --------------------------- Data loading ---------------------------
 
-# ─────────────────────────────────────────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────────────────────────────────────────
-def _version_tuple(v):
-    return tuple(int(n) for n in re.findall(r"\d+", v)[:3])
+@st.cache_data(show_spinner=False)
+def read_dataset(file_bytes, file_name):
+    from io import BytesIO
+    buffer = BytesIO(file_bytes)
+    if file_name.lower().endswith(".csv"):
+        data = pd.read_csv(buffer)
+    else:
+        data = pd.read_excel(buffer)
 
-
-STRETCH = {"width": "stretch"} if _version_tuple(st.__version__) >= (1, 50, 0) else {"use_container_width": True}
-
-
-def show_chart(fig, key):
-    """Render a Plotly figure with a consistent, executive look."""
-    fig.update_layout(
-        template="plotly_white",
-        colorway=PALETTE,
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        margin=dict(l=20, r=20, t=70, b=30),
-        height=500,
-        font=dict(size=13),
-        title=dict(font=dict(size=18)),
+    data.columns = (
+        data.columns.astype(str).str.strip().str.lower()
+        .str.replace(r"[^a-z0-9]+", "_", regex=True)
+        .str.strip("_")
     )
-    try:
-        st.plotly_chart(fig, key=key, **STRETCH)
-    except Exception:
-        st.plotly_chart(fig, key=key, use_container_width=True)
+    data = data.loc[:, ~data.columns.str.startswith("unnamed")]
+    data = data.dropna(how="all").reset_index(drop=True)
 
-
-def show_df(frame):
-    try:
-        st.dataframe(frame, height=420, **STRETCH)
-    except Exception:
-        st.dataframe(frame, height=420, use_container_width=True)
-
-
-def pretty(c):
-    return str(c).replace("_", " ").title()
-
-
-def natural_key(v):
-    parts = re.split(r"(\d+)", str(v))
-    return [int(p) if i % 2 else p.lower() for i, p in enumerate(parts)]
-
-
-def safe_index(options, value, default=0):
-    return options.index(value) if value in options else default
-
-
-def pick(cols, keywords):
-    for k in keywords:
-        for c in cols:
-            if k in c:
-                return c
-    return None
-
-
-def has_kw(col, kws):
-    return any(k in col for k in kws)
-
-
-def short(v):
-    return f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.1f}"
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# LOAD DATA  (original loading logic preserved)
-# ─────────────────────────────────────────────────────────────────────────────
-@st.cache_data
-def load_data():
-    # Make sure this file is uploaded to your GitHub repository alongside app.py
-    file_path = 'combined_university_student_survey-1.xlsx'
-    try:
-        df = pd.read_excel(file_path)
-        # Clean columns
-        df.columns = df.columns.str.strip().str.lower().str.replace(' ', '_')
-        return df
-    except Exception as e:
-        st.error(f"Error loading dataset: {e}. Please ensure '{file_path}' is present in the GitHub repository.")
-        return None
-
-
-def to_label(s):
-    """Turn a column into clean string labels (1.0 -> '1', NaN -> 'Unknown')."""
-    if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
-        vals = s.dropna()
-        if len(vals) and (vals % 1 == 0).all():
-            return s.map(lambda v: "Unknown" if pd.isna(v) else str(int(v)))
-    return s.astype(str).where(s.notna(), "Unknown")
-
-
-@st.cache_data
-def build_dataset(raw):
-    """Clean types and split columns into categorical / numeric."""
-    df = raw.copy()
-    df = df.loc[:, ~df.columns.astype(str).str.startswith("unnamed")]
-    df = df.dropna(how="all").reset_index(drop=True)
-
-    # Text columns that are really numbers (e.g. "1,200") -> numeric
-    for c in df.columns:
-        s = df[c]
-        if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_datetime64_any_dtype(s):
+    for col in data.columns:
+        if pd.api.types.is_numeric_dtype(data[col]) or pd.api.types.is_datetime64_any_dtype(data[col]):
             continue
-        present = s.notna()
-        txt = s.astype(str).str.strip().replace("", np.nan).where(present, np.nan)
-        num = pd.to_numeric(txt.str.replace(",", "", regex=False), errors="coerce")
-        if present.sum() and num.notna().sum() / present.sum() >= 0.9:
-            df[c] = num
+        text = data[col].astype("string").str.strip()
+        cleaned = text.str.replace(",", "", regex=False)
+        numeric = pd.to_numeric(cleaned, errors="coerce")
+        valid_count = text.notna().sum()
+        if valid_count and numeric.notna().sum() / valid_count >= 0.90:
+            data[col] = numeric
         else:
-            df[c] = txt
+            data[col] = text.astype(object).where(text.notna(), np.nan)
 
-    year_re = re.compile(r"year|semester")
-    id_re = re.compile(r"(^|_)(id|sl|sr|serial|index|timestamp)($|_)|^s_?no$")
-    cat_cols, num_cols = [], []
-    for c in df.columns:
-        s = df[c]
-        n = s.nunique(dropna=True)
-        if pd.api.types.is_datetime64_any_dtype(s) or id_re.search(c):
-            continue
-        if pd.api.types.is_bool_dtype(s):
-            cat_cols.append(c)
-        elif pd.api.types.is_numeric_dtype(s):
-            if n <= 8 and year_re.search(c):
-                cat_cols.append(c)
-            elif n >= 1:
-                num_cols.append(c)
-        elif 2 <= n <= 40:
-            cat_cols.append(c)
-
-    for c in cat_cols:
-        df[c] = to_label(df[c])
-    return df, cat_cols, num_cols
+    return data
 
 
-raw_df = load_data()
-if raw_df is None:
+uploaded = st.sidebar.file_uploader(
+    "📂 Upload survey dataset",
+    type=["xlsx", "xls", "csv"],
+    help="Upload your student survey Excel or CSV file.",
+)
+
+if uploaded is not None:
+    try:
+        raw_df = read_dataset(uploaded.getvalue(), uploaded.name)
+    except Exception as exc:
+        st.error(f"Could not read the uploaded file: {exc}")
+        st.stop()
+else:
+    default_file = "combined_university_student_survey-1.xlsx"
+    try:
+        with open(default_file, "rb") as f:
+            raw_df = read_dataset(f.read(), default_file)
+    except FileNotFoundError:
+        st.info(
+            "Upload your survey dataset using the sidebar. "
+            "Alternatively, place 'combined_university_student_survey-1.xlsx' "
+            "in the same folder as app.py."
+        )
+        st.stop()
+    except Exception as exc:
+        st.error(f"Could not read {default_file}: {exc}")
+        st.stop()
+
+if raw_df.empty:
+    st.error("The uploaded dataset is empty.")
     st.stop()
 
-base_df, cat_cols, num_cols = build_dataset(raw_df)
-df = base_df.copy()
+# --------------------------- Detect columns ---------------------------
 
-# ─────────────────────────────────────────────────────────────────────────────
-# SIDEBAR  (containers keep a fixed visual order)
-# ─────────────────────────────────────────────────────────────────────────────
-st.sidebar.markdown("## 🎛️ Dashboard Controls")
-view_box = st.sidebar.container()
-filter_box = st.sidebar.container()
-map_box = st.sidebar.container()
+income_keywords = ("income", "allowance", "pocket", "salary", "stipend")
+spending_keywords = (
+    "spend", "spent", "expense", "cost", "food", "transport", "rent",
+    "entertain", "book", "tuition", "shopping", "grocery", "utility",
+    "health", "medical", "travel", "cloth", "recreat", "internet",
+    "mobile", "fee", "snack", "outing", "dining", "subscription",
+)
+non_spending_keywords = (
+    "age", "gpa", "year", "rating", "score", "hours", "satisf",
+    "rank", "semester", "credit",
+)
+id_pattern = re.compile(r"(^|_)(id|sl|sr|serial|index|timestamp)($|_)|^s_?no$")
 
-# --- Column mapping (auto-detected, user-adjustable) -------------------------
-INCOME_KW = ("income", "allowance", "pocket", "salary", "stipend")
-SPEND_KW = ("spend", "spent", "expens", "cost", "food", "transport", "rent", "entertain", "book",
-            "tuition", "shopping", "grocer", "utilit", "health", "medical", "travel", "cloth",
-            "recreat", "internet", "mobile", "fee", "snack", "outing", "dining", "subscription")
-NON_SPEND_KW = ("age", "gpa", "year", "rating", "score", "hours", "satisf", "rank", "semester", "credit")
+numeric_cols = [
+    c for c in raw_df.columns
+    if pd.api.types.is_numeric_dtype(raw_df[c]) and not id_pattern.search(c)
+]
 
-det_income = [c for c in num_cols if has_kw(c, INCOME_KW)]
-det_total = [c for c in num_cols if "total" in c and has_kw(c, ("spend", "expens", "cost"))]
-det_spend = [c for c in num_cols if has_kw(c, SPEND_KW) and not has_kw(c, INCOME_KW)
-             and "total" not in c and c not in det_total]
-if not det_spend:
-    det_spend = [c for c in num_cols if not has_kw(c, INCOME_KW + NON_SPEND_KW)
-                 and "total" not in c and c not in det_total]
+categorical_cols = []
+for c in raw_df.columns:
+    if id_pattern.search(c):
+        continue
+    if pd.api.types.is_bool_dtype(raw_df[c]):
+        categorical_cols.append(c)
+    elif not pd.api.types.is_numeric_dtype(raw_df[c]):
+        if 2 <= raw_df[c].nunique(dropna=True) <= 50:
+            categorical_cols.append(c)
+    elif any(k in c for k in ("year", "semester")) and raw_df[c].nunique(dropna=True) <= 12:
+        categorical_cols.append(c)
 
-with map_box:
-    with st.expander("⚙️ Column mapping & settings"):
-        st.caption("Auto-detected from your column names — adjust if something looks off.")
-        spend_cols = st.multiselect("Spending category columns", num_cols, default=det_spend, format_func=pretty)
-        total_options = [AUTO] + num_cols
-        total_choice = st.selectbox(
-            "Total spending column", total_options,
-            index=safe_index(total_options, det_total[0] if det_total else None), format_func=pretty,
-        )
-        income_options = [NONE] + num_cols
-        income_choice = st.selectbox(
-            "Income / allowance column", income_options,
-            index=safe_index(income_options, det_income[0] if det_income else None), format_func=pretty,
-        )
-        currency = st.text_input("Currency symbol (optional)", value="", max_chars=4)
+income_detected = [c for c in numeric_cols if any(k in c for k in income_keywords)]
+total_detected = [
+    c for c in numeric_cols
+    if "total" in c and any(k in c for k in ("spend", "expense", "cost"))
+]
+spending_detected = [
+    c for c in numeric_cols
+    if any(k in c for k in spending_keywords)
+    and not any(k in c for k in income_keywords)
+    and "total" not in c
+]
 
-income_col = None if income_choice == NONE else income_choice
-spend_cols = [c for c in spend_cols if c != total_choice]
-num_all = list(num_cols)
-if total_choice == AUTO:
+if not spending_detected:
+    spending_detected = [
+        c for c in numeric_cols
+        if c not in income_detected + total_detected
+        and not any(k in c for k in non_spending_keywords)
+    ]
+
+# Convert categorical columns to readable labels
+df = raw_df.copy()
+for col in categorical_cols:
+    df[col] = df[col].astype("string").fillna("Unknown").astype(str)
+
+def pretty(col):
+    return str(col).replace("_", " ").title()
+
+def money(value, symbol):
+    if pd.isna(value):
+        return "N/A"
+    return f"{symbol}{value:,.2f}"
+
+def show_chart(fig, key, height=470):
+    fig.update_layout(
+        template="plotly_white",
+        colorway=COLORS,
+        height=height,
+        margin=dict(l=25, r=25, t=70, b=35),
+        font=dict(size=12),
+        paper_bgcolor="white",
+        plot_bgcolor="white",
+        legend_title_text="",
+    )
+    st.plotly_chart(fig, use_container_width=True, key=key)
+
+# --------------------------- Sidebar mapping ---------------------------
+
+st.sidebar.markdown("---")
+st.sidebar.header("⚙️ Column Mapping")
+
+currency = st.sidebar.text_input("Currency symbol", value="৳", max_chars=5)
+
+default_spending = [c for c in spending_detected if c in numeric_cols]
+spend_cols = st.sidebar.multiselect(
+    "Spending category columns",
+    options=numeric_cols,
+    default=default_spending,
+    format_func=pretty,
+)
+
+income_options = [NO_COLUMN] + income_detected
+income_choice = st.sidebar.selectbox(
+    "Income / allowance column",
+    income_options,
+    format_func=lambda x: x if x == NO_COLUMN else pretty(x),
+)
+income_col = None if income_choice == NO_COLUMN else income_choice
+
+total_options = [AUTO_TOTAL] + [c for c in total_detected if c not in spend_cols]
+total_choice = st.sidebar.selectbox(
+    "Total spending column",
+    total_options,
+    format_func=lambda x: x if x == AUTO_TOTAL else pretty(x),
+)
+
+# Work on a fresh copy so the original data remains unchanged.
+df = raw_df.copy()
+for col in categorical_cols:
+    df[col] = df[col].astype("string").fillna("Unknown").astype(str)
+
+spend_cols = [c for c in spend_cols if c != income_col]
+if total_choice == AUTO_TOTAL:
     if spend_cols:
-        df[TOTAL] = df[spend_cols].sum(axis=1, min_count=1)
-        total_col = TOTAL
-        num_all.append(TOTAL)
+        df["computed_total_spending"] = df[spend_cols].sum(axis=1, min_count=1)
+        total_col = "computed_total_spending"
     else:
         total_col = None
 else:
     total_col = total_choice
 
+# --------------------------- Filters ---------------------------
 
-def money(v):
-    return f"{currency}{v:,.0f}" if abs(v) >= 100 else f"{currency}{v:,.2f}"
+st.sidebar.markdown("---")
+st.sidebar.header("🔎 Student Filters")
 
+filtered = df.copy()
+filter_categories = st.sidebar.multiselect(
+    "Choose category filters",
+    options=categorical_cols,
+    default=categorical_cols[:3],
+    format_func=pretty,
+)
 
-# --- Filters -----------------------------------------------------------------
-PRIORITY = ("universit", "gender", "sex", "year", "living", "hostel", "accommodation",
-            "residence", "depart", "program", "major", "faculty")
+for col in filter_categories:
+    options = sorted(filtered[col].dropna().unique().tolist(), key=str)
+    selected = st.sidebar.multiselect(
+        f"{pretty(col)}",
+        options,
+        default=options,
+        key=f"category_filter_{col}",
+    )
+    filtered = filtered[filtered[col].isin(selected)]
 
+numeric_filter_cols = []
+for col in (income_col, total_col):
+    if col and col in filtered.columns and col not in numeric_filter_cols:
+        numeric_filter_cols.append(col)
 
-def prio(c):
-    for i, k in enumerate(PRIORITY):
-        if k in c:
-            return i
-    return len(PRIORITY)
+for col in numeric_filter_cols:
+    series = filtered[col].dropna()
+    if not series.empty and series.min() < series.max():
+        low, high = float(series.min()), float(series.max())
+        selected_range = st.sidebar.slider(
+            f"{pretty(col)} range",
+            min_value=low,
+            max_value=high,
+            value=(low, high),
+            key=f"numeric_filter_{col}",
+        )
+        filtered = filtered[filtered[col].between(*selected_range)]
 
+st.sidebar.caption(f"{len(filtered):,} of {len(df):,} respondents match the filters.")
 
-sorted_cats = sorted(cat_cols, key=prio)
-mask = pd.Series(True, index=df.index)
+if st.sidebar.button("↺ Reset filters"):
+    st.rerun()
 
-
-def reset_filters():
-    for k in list(st.session_state.keys()):
-        if str(k).startswith("f_"):
-            del st.session_state[k]
-
-
-def cat_filter(col):
-    options = sorted(df[col].unique(), key=natural_key)
-    sel = st.multiselect(pretty(col), options, default=options, key=f"f_{col}")
-    return df[col].isin(sel)
-
-
-def num_filter(col):
-    s = df[col].dropna()
-    if s.empty or s.min() == s.max():
-        return None
-    is_int = bool((s % 1 == 0).all())
-    if is_int:
-        lo, hi, step = int(s.min()), int(s.max()), 1
-    else:
-        lo, hi = float(s.min()), float(s.max())
-        step = (hi - lo) / 100
-    sel = st.slider(pretty(col), lo, hi, (lo, hi), step=step, key=f"f_{col}")
-    if tuple(sel) == (lo, hi):
-        return None
-    return df[col].between(sel[0], sel[1])
-
-
-with filter_box:
-    st.markdown("### 🔎 Filters")
-    for c in sorted_cats[:4]:
-        mask &= cat_filter(c)
-    if len(sorted_cats) > 4:
-        with st.expander("More category filters"):
-            for c in sorted_cats[4:14]:
-                mask &= cat_filter(c)
-
-    slider_cols = []
-    for c in [income_col, total_col, pick(num_all, ("age",))]:
-        if c and c in num_all and c not in slider_cols:
-            slider_cols.append(c)
-    if slider_cols:
-        with st.expander("Numeric range filters", expanded=True):
-            for c in slider_cols:
-                m = num_filter(c)
-                if m is not None:
-                    mask &= m
-
-    df_f = df[mask]
-    st.caption(f"**{len(df_f):,}** of {len(df):,} respondents match")
-    st.button("↺ Reset filters", on_click=reset_filters)
-
-if df_f.empty:
-    st.warning("No respondents match the current filters. Adjust or reset the filters in the sidebar.")
+if filtered.empty:
+    st.warning("No respondents match the selected filters. Reset or adjust your filters.")
     st.stop()
 
-# --- View selector -----------------------------------------------------------
-VIEWS = {
-    "📊 Bar: Spending by Group": "bar",
-    "🍩 Donut: Breakdown": "donut",
-    "📈 Line: Trends": "line",
-    "🔵 Scatter: Correlation": "scatter",
-    "🕸️ Radar: Group Comparison": "radar",
-}
-with view_box:
-    st.markdown("### 👁️ View")
-    selected_views = st.multiselect("What do you want to see?", list(VIEWS), default=list(VIEWS))
+# --------------------------- Visualization chooser ---------------------------
 
-# ─────────────────────────────────────────────────────────────────────────────
-# KPI CARDS
-# ─────────────────────────────────────────────────────────────────────────────
-kpis = [("👥 Respondents", f"{len(df_f):,}", f"{len(df_f) / len(df):.0%} of all responses", "Filtered respondents")]
+st.sidebar.markdown("---")
+st.sidebar.header("📊 Visualization Selection")
 
-if total_col:
-    avg_all, avg_f = df[total_col].mean(), df_f[total_col].mean()
-    if pd.notna(avg_f):
-        delta = f"{avg_f - avg_all:+,.0f} vs all students" if pd.notna(avg_all) else None
-        kpis.append(("💳 Avg. Total Spending", money(avg_f), delta, "Mean total spending of filtered students"))
-        kpis.append(("📏 Median Spending", money(df_f[total_col].median()), None, "Median total spending"))
+VISUALS = [
+    "Bar Chart", "Donut Chart", "Line Graph", "Scatter Plot",
+    "Radar Chart", "Histogram", "Box Plot", "Violin Plot",
+    "Area Chart", "Treemap", "Correlation Heatmap",
+]
 
-if income_col:
-    inc_all, inc_f = df[income_col].mean(), df_f[income_col].mean()
-    if pd.notna(inc_f):
-        delta = f"{inc_f - inc_all:+,.0f} vs all students" if pd.notna(inc_all) else None
-        kpis.append((f"💰 Avg. {pretty(income_col)}", money(inc_f), delta, "Mean of the selected income column"))
-        if total_col and df_f[income_col].mean() > 0 and pd.notna(df_f[total_col].mean()):
-            kpis.append(("⚖️ Spend-to-Income", f"{df_f[total_col].mean() / df_f[income_col].mean():.0%}", None,
-                         "Average spending as a share of average income"))
+selected_visuals = st.sidebar.multiselect(
+    "What do you want to see?",
+    VISUALS,
+    default=VISUALS,
+    key="selected_visuals",
+)
 
-if spend_cols:
-    means = df_f[spend_cols].mean()
-    if means.notna().any():
-        top = means.idxmax()
-        kpis.append(("🏆 Top Spending Category", pretty(top), f"avg {money(means[top])}", "Highest average spending category"))
+b1, b2 = st.sidebar.columns(2)
+if b1.button("Select all"):
+    st.session_state["selected_visuals"] = VISUALS
+    st.rerun()
+if b2.button("Clear all"):
+    st.session_state["selected_visuals"] = []
+    st.rerun()
 
-if sorted_cats:
-    seg = sorted_cats[0]
-    vc = df_f[seg].value_counts()
-    kpis.append((f"🎯 Largest {pretty(seg)}", str(vc.idxmax()), f"{vc.max() / len(df_f):.0%} of respondents",
-                 "Most common group"))
+available_spending = [
+    c for c in spend_cols
+    if c in filtered.columns and filtered[c].notna().any()
+]
+if total_col and total_col in filtered.columns and total_col not in available_spending:
+    available_spending.append(total_col)
+
+available_numeric = [
+    c for c in numeric_cols
+    if c in filtered.columns and filtered[c].notna().any()
+]
+if total_col and total_col in filtered.columns and total_col not in available_numeric:
+    available_numeric.append(total_col)
+
+available_categories = [
+    c for c in categorical_cols
+    if c in filtered.columns and filtered[c].nunique(dropna=True) > 1
+]
+
+# --------------------------- KPI cards ---------------------------
+
+st.subheader("📌 Key Performance Indicators")
+
+kpis = [("👥 Respondents", f"{len(filtered):,}")]
+if total_col and total_col in filtered:
+    kpis.extend([
+        ("💳 Average spending", money(filtered[total_col].mean(), currency)),
+        ("📏 Median spending", money(filtered[total_col].median(), currency)),
+        ("⬆️ Highest spending", money(filtered[total_col].max(), currency)),
+    ])
+if income_col and income_col in filtered:
+    kpis.append(("💰 Average income", money(filtered[income_col].mean(), currency)))
+    if total_col and total_col in filtered:
+        avg_income = filtered[income_col].mean()
+        avg_spending = filtered[total_col].mean()
+        ratio = avg_spending / avg_income if pd.notna(avg_income) and avg_income > 0 else np.nan
+        kpis.append(("⚖️ Spending / income", f"{ratio:.1%}" if pd.notna(ratio) else "N/A"))
+if available_spending:
+    means = filtered[available_spending].mean(numeric_only=True).dropna()
+    if not means.empty:
+        kpis.append(("🏆 Top category", pretty(means.idxmax())))
 
 for start in range(0, len(kpis), 4):
-    row = kpis[start:start + 4]
-    for col, (label, value, delta, tip) in zip(st.columns(4), row):
-        col.metric(label, value, delta, delta_color="off", help=tip)
+    metric_cols = st.columns(min(4, len(kpis[start:start + 4])))
+    for col, (label, value) in zip(metric_cols, kpis[start:start + 4]):
+        col.metric(label, value)
 
-st.write("")
+st.caption("All charts and KPI cards update when you change the sidebar filters.")
+st.markdown("---")
 
+if not selected_visuals:
+    st.info("Choose one or more visualizations from the sidebar to display charts.")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# VIEWS
-# ─────────────────────────────────────────────────────────────────────────────
-def need_spend(min_cols=1):
-    if len(spend_cols) < min_cols:
-        st.info("Not enough spending columns were detected. Map them under **⚙️ Column mapping & settings** in the sidebar.")
-        return True
-    return False
-
-
-def view_bar():
-    if need_spend() or not cat_cols:
-        if not cat_cols:
-            st.info("No categorical columns available for grouping.")
-        return
-    c1, c2, c3 = st.columns([1.3, 1, 1])
-    group = c1.selectbox("Compare across", cat_cols, index=safe_index(cat_cols, pick(cat_cols, ("gender", "sex", "universit"))),
-                         format_func=pretty)
-    agg = c2.selectbox("Aggregation", ["Average", "Median", "Total"])
-    mode = c3.radio("Bar mode", ["Grouped", "Stacked"], horizontal=True)
-    cats = st.multiselect("Categories to compare", spend_cols, default=spend_cols[:8], format_func=pretty)
-    if not cats:
-        st.warning("Select at least one spending category.")
-        return
-    fn = {"Average": "mean", "Median": "median", "Total": "sum"}[agg]
-    g = df_f.groupby(group)[cats].agg(fn).reset_index()
-    long = g.melt(id_vars=group, var_name="Spending Category", value_name="Value")
-    long["Spending Category"] = long["Spending Category"].map(pretty)
-    order = sorted(df_f[group].unique(), key=natural_key)
-    fig = px.bar(
-        long, x=group, y="Value", color="Spending Category",
-        barmode="group" if mode == "Grouped" else "stack",
-        category_orders={group: order}, color_discrete_sequence=PALETTE,
-        labels={group: pretty(group), "Value": f"{agg} spending"},
-        title=f"{agg} spending by {pretty(group)}",
+# Shared grouping selection
+if available_categories and any(v in selected_visuals for v in ("Bar Chart", "Line Graph", "Radar Chart", "Area Chart")):
+    shared_group = st.selectbox(
+        "👥 Main student grouping",
+        available_categories,
+        format_func=pretty,
+        key="shared_group",
     )
-    show_chart(fig, "bar_chart")
-
-
-def view_donut():
-    left, right = st.columns(2)
-    with left:
-        if len(spend_cols) < 1:
-            st.info("No spending columns detected.")
-        else:
-            vals = df_f[spend_cols].sum().clip(lower=0)
-            vals = vals[vals > 0]
-            if vals.empty:
-                st.info("No positive spending values to display.")
-            else:
-                fig = px.pie(names=[pretty(i) for i in vals.index], values=vals.values, hole=0.4,
-                             color_discrete_sequence=PALETTE, title="Share of total spending by category")
-                fig.update_traces(textposition="inside", textinfo="percent")
-                fig.add_annotation(text="Spending<br>mix", x=0.5, y=0.5, showarrow=False, font=dict(size=15))
-                show_chart(fig, "donut_spend")
-    with right:
-        if not cat_cols:
-            st.info("No categorical columns available.")
-        else:
-            col = st.selectbox("Student category", cat_cols,
-                               index=safe_index(cat_cols, pick(cat_cols, ("universit", "gender", "sex", "year"))),
-                               format_func=pretty)
-            vc = df_f[col].value_counts()
-            fig = px.pie(names=vc.index, values=vc.values, hole=0.4, color_discrete_sequence=PALETTE,
-                         title=f"Respondents by {pretty(col)}")
-            fig.update_traces(textposition="inside", textinfo="percent")
-            fig.add_annotation(text="Students", x=0.5, y=0.5, showarrow=False, font=dict(size=15))
-            show_chart(fig, "donut_students")
-
-
-def view_line():
-    y_options = spend_cols + ([total_col] if total_col and total_col not in spend_cols else [])
-    x_options = ([INCOME_LABEL] if income_col else []) + cat_cols
-    if not y_options or not x_options:
-        st.info("Need at least one spending column and one grouping column (category or income) for a trend line.")
-        return
-    default_x = pick(cat_cols, ("year", "semester"))
-    c1, c2 = st.columns([1, 2])
-    xsel = c1.selectbox("X-axis (progression)", x_options,
-                        index=safe_index(x_options, default_x if default_x else INCOME_LABEL),
-                        format_func=lambda x: x if x == INCOME_LABEL else pretty(x))
-    ycols = c2.multiselect("Spending measures", y_options, default=[total_col] if total_col else y_options[:3],
-                           format_func=pretty)
-    if not ycols:
-        st.warning("Select at least one measure.")
-        return
-
-    work = df_f.copy()
-    if xsel == INCOME_LABEL:
-        bins = c1.slider("Number of income brackets", 3, 10, 5)
-        try:
-            codes = pd.qcut(work[income_col], q=bins, labels=False, duplicates="drop")
-        except ValueError:
-            st.info("Income values don't have enough variety to form brackets.")
-            return
-        work["_bin"] = codes
-        work = work.dropna(subset=["_bin"])
-        rng = work.groupby("_bin")[income_col].agg(["min", "max"])
-        labelmap = {k: f"Q{int(k) + 1}: {short(r['min'])}–{short(r['max'])}" for k, r in rng.iterrows()}
-        work["_x"] = work["_bin"].map(labelmap)
-        order = [labelmap[k] for k in sorted(labelmap)]
-        xname = f"{pretty(income_col)} bracket"
-    else:
-        work["_x"] = work[xsel]
-        order = sorted(work["_x"].unique(), key=natural_key)
-        xname = pretty(xsel)
-
-    split = None
-    if len(ycols) == 1:
-        split_opts = [NONE] + [c for c in cat_cols if c != xsel]
-        pick_split = c2.selectbox("Split lines by (optional)", split_opts, format_func=lambda x: x if x == NONE else pretty(x))
-        split = None if pick_split == NONE else pick_split
-
-    if split:
-        g = work.groupby(["_x", split])[ycols[0]].mean().reset_index()
-        g["_x"] = pd.Categorical(g["_x"], categories=order, ordered=True)
-        g = g.sort_values("_x")
-        fig = px.line(g, x="_x", y=ycols[0], color=split, markers=True, category_orders={"_x": order},
-                      color_discrete_sequence=PALETTE,
-                      labels={"_x": xname, ycols[0]: f"Average {pretty(ycols[0])}", split: pretty(split)},
-                      title=f"Average {pretty(ycols[0])} across {xname}")
-    else:
-        g = work.groupby("_x")[ycols].mean().reset_index()
-        g["_x"] = pd.Categorical(g["_x"], categories=order, ordered=True)
-        g = g.sort_values("_x").rename(columns={c: pretty(c) for c in ycols})
-        fig = px.line(g, x="_x", y=[pretty(c) for c in ycols], markers=True, category_orders={"_x": order},
-                      color_discrete_sequence=PALETTE,
-                      labels={"_x": xname, "value": "Average amount", "variable": "Measure"},
-                      title=f"Average spending across {xname}")
-    fig.update_traces(line=dict(width=3), marker=dict(size=9))
-    show_chart(fig, "line_chart")
-
-
-def view_scatter():
-    if len(num_all) < 2:
-        st.info("Need at least two numeric columns for a correlation plot.")
-        return
-    xi = safe_index(num_all, income_col, 0)
-    yi = safe_index(num_all, total_col, 1)
-    if xi == yi:
-        yi = (xi + 1) % len(num_all)
-    c1, c2, c3, c4 = st.columns([1.2, 1.2, 1, 0.8])
-    x = c1.selectbox("X-axis", num_all, index=xi, format_func=pretty)
-    y = c2.selectbox("Y-axis", num_all, index=yi, format_func=pretty)
-    color = c3.selectbox("Colour by", [NONE] + cat_cols, format_func=lambda v: v if v == NONE else pretty(v))
-    show_trend = c4.checkbox("Trendline", value=True)
-    color = None if color == NONE else color
-
-    hover_cols = [c for c in cat_cols[:4] if c != color]
-    keep = list(dict.fromkeys([x, y] + hover_cols + ([color] if color else [])))
-    data = df_f[keep].dropna(subset=[x, y])
-    if len(data) < 2:
-        st.info("Not enough data points for this selection.")
-        return
-
-    fig = px.scatter(data, x=x, y=y, color=color, hover_data=hover_cols, opacity=0.75,
-                     color_discrete_sequence=PALETTE, labels={x: pretty(x), y: pretty(y)},
-                     title=f"{pretty(y)} vs {pretty(x)}")
-    fig.update_traces(marker=dict(size=9, line=dict(width=0.5, color="white")))
-
-    if show_trend and len(data) >= 3 and data[x].nunique() > 1 and x != y:
-        slope, intercept = np.polyfit(data[x], data[y], 1)
-        r = data[x].corr(data[y])
-        xs = np.linspace(data[x].min(), data[x].max(), 50)
-        fig.add_trace(go.Scatter(x=xs, y=slope * xs + intercept, mode="lines",
-                                 name=f"Trend (r = {r:.2f})", line=dict(color="#111827", width=3, dash="dash")))
-        strength = "strong" if abs(r) >= 0.7 else "moderate" if abs(r) >= 0.4 else "weak"
-        direction = "positive" if r > 0 else "negative"
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Pearson correlation (r)", f"{r:.2f}", f"{strength} {direction}", delta_color="off")
-        m2.metric("R²", f"{r ** 2:.2f}", help="Share of variance in Y explained by X")
-        m3.metric("Slope", f"{slope:,.3f}", help=f"Change in {pretty(y)} per 1 unit of {pretty(x)}")
-    show_chart(fig, "scatter_chart")
-
-
-def view_radar():
-    if need_spend(3) or not cat_cols:
-        if not cat_cols:
-            st.info("No categorical columns available for grouping.")
-        return
-    c1, c2 = st.columns(2)
-    group = c1.selectbox("Compare groups of", cat_cols,
-                         index=safe_index(cat_cols, pick(cat_cols, ("living", "hostel", "accommodation", "residence", "resid", "gender"))),
-                         format_func=pretty)
-    feats = c2.multiselect("Spending dimensions (min. 3)", spend_cols, default=spend_cols[:8], format_func=pretty)
-    c3, c4 = st.columns(2)
-    mode = c3.radio("Scale", ["Average amount", "Index (overall average = 100)"], horizontal=True)
-    options = sorted(df_f[group].unique(), key=natural_key)
-    top = list(df_f[group].value_counts().index[:4])
-    groups = c4.multiselect("Groups to compare", options, default=[o for o in options if o in top])
-    if len(feats) < 3:
-        st.warning("Select at least 3 spending dimensions.")
-        return
-    if not groups:
-        st.warning("Select at least one group.")
-        return
-
-    means = df_f[df_f[group].isin(groups)].groupby(group)[feats].mean()
-    if mode.startswith("Index"):
-        overall = df_f[feats].mean().replace(0, np.nan)
-        means = means.div(overall).mul(100).fillna(0)
-    maxv = float(np.nanmax(means.values)) if means.size else 1.0
-    theta = [pretty(f) for f in feats]
-    theta_closed = theta + [theta[0]]
-
-    fig = go.Figure()
-    for i, g in enumerate(groups):
-        if g not in means.index:
-            continue
-        vals = means.loc[g].tolist()
-        fig.add_trace(go.Scatterpolar(r=vals + [vals[0]], theta=theta_closed, fill="toself", name=str(g),
-                                      line=dict(color=PALETTE[i % len(PALETTE)], width=2), opacity=0.55))
-    fig.update_layout(
-        polar=dict(radialaxis=dict(visible=True, range=[0, maxv * 1.1 if maxv > 0 else 1])),
-        showlegend=True,
-        title=f"Spending profile by {pretty(group)}",
-    )
-    show_chart(fig, "radar_chart")
-
-
-RENDERERS = {"bar": view_bar, "donut": view_donut, "line": view_line, "scatter": view_scatter, "radar": view_radar}
-
-if not selected_views:
-    st.info("👈 Use **What do you want to see?** in the sidebar to choose which views to display.")
 else:
-    for tab, name in zip(st.tabs(selected_views), selected_views):
-        with tab:
-            RENDERERS[VIEWS[name]]()
+    shared_group = available_categories[0] if available_categories else None
 
-# ─────────────────────────────────────────────────────────────────────────────
-# DATA EXPLORER & EXPORT
-# ─────────────────────────────────────────────────────────────────────────────
-st.write("")
-with st.expander("🗂️ Data Explorer — filtered data", expanded=False):
-    st.caption(f"{len(df_f):,} rows × {df_f.shape[1]} columns (reflects the sidebar filters)")
-    shown = st.multiselect("Columns to display", list(df_f.columns), default=list(df_f.columns), format_func=pretty)
-    show_df(df_f[shown] if shown else df_f)
-    st.download_button(
-        "⬇️ Download filtered data (CSV)",
-        data=df_f.to_csv(index=False).encode("utf-8"),
-        file_name="filtered_student_survey.csv",
-        mime="text/csv",
-    )
+# --------------------------- 1. Bar chart ---------------------------
 
-st.caption("Built with Streamlit & Plotly · All charts update instantly as you change the sidebar filters.")
+if "Bar Chart" in selected_visuals:
+    st.subheader("📊 Spending Comparison — Bar Chart")
+    if available_spending and available_categories:
+        c1, c2 = st.columns(2)
+        group_col = c1.selectbox("Compare students by", available_categories, index=available_categories.index(shared_group) if shared_group in available_categories else 0, format_func=pretty, key="bar_group")
+        aggregation = c2.selectbox("Aggregation", ["Average", "Median", "Total"], key="bar_aggregation")
+        selected_measures = st.multiselect("Spending measures", available_spending, default=available_spending[:8], format_func=pretty, key="bar_measures")
+        if selected_measures:
+            agg = {"Average": "mean", "Median": "median", "Total": "sum"}[aggregation]
+            grouped = filtered.groupby(group_col, observed=True)[selected_measures].agg(agg).reset_index()
+            long = grouped.melt(id_vars=group_col, var_name="Spending category", value_name="Amount")
+            fig = px.bar(long, x=group_col, y="Amount", color="Spending category", barmode="group", title=f"{aggregation} spending by {pretty(group_col)}", color_discrete_sequence=COLORS)
+            fig.update_xaxes(title=pretty(group_col))
+            fig.update_yaxes(title=f"{aggregation} spending ({currency})")
+            show_chart(fig, "bar_chart")
+        else:
+            st.info("Select at least one spending measure.")
+    else:
+        st.info("Bar chart needs at least one spending measure and one category column.")
+    st.markdown("---")
+
+# --------------------------- 2. Donut chart ---------------------------
+
+if "Donut Chart" in selected_visuals:
+    st.subheader("🍩 Spending Breakdown — Donut Chart")
+    if available_spending:
+        values = filtered[available_spending].sum().clip(lower=0).dropna()
+        values = values[values > 0]
+        if not values.empty:
+            fig = px.pie(names=[pretty(c) for c in values.index], values=values.values, hole=0.52, title="Share of total spending by category", color_discrete_sequence=COLORS)
+            fig.update_traces(textposition="inside", textinfo="percent+label")
+            show_chart(fig, "donut_chart")
+        else:
+            st.info("No positive spending values are available.")
+    else:
+        st.info("No spending columns are selected.")
+    st.markdown("---")
+
+# --------------------------- 3. Line graph ---------------------------
+
+if "Line Graph" in selected_visuals:
+    st.subheader("📈 Spending Trends — Line Graph")
+    if available_spending and available_categories:
+        c1, c2 = st.columns(2)
+        x_col = c1.selectbox("X-axis / group", available_categories, format_func=pretty, key="line_x")
+        y_col = c2.selectbox("Spending measure", available_spending, format_func=pretty, key="line_y")
+        split_options = [NO_COLUMN] + [c for c in available_categories if c != x_col]
+        split_col = st.selectbox("Optional: split lines by", split_options, format_func=lambda x: x if x == NO_COLUMN else pretty(x), key="line_split")
+        if split_col == NO_COLUMN:
+            trend = filtered.groupby(x_col, observed=True)[y_col].mean().reset_index()
+            trend[x_col] = trend[x_col].astype(str)
+            fig = px.line(trend, x=x_col, y=y_col, markers=True, title=f"Average {pretty(y_col)} by {pretty(x_col)}", color_discrete_sequence=COLORS)
+        else:
+            trend = filtered.groupby([x_col, split_col], observed=True)[y_col].mean().reset_index()
+            trend[x_col] = trend[x_col].astype(str)
+            fig = px.line(trend, x=x_col, y=y_col, color=split_col, markers=True, title=f"{pretty(y_col)} by {pretty(x_col)} and {pretty(split_col)}", color_discrete_sequence=COLORS)
+        show_chart(fig, "line_chart")
+    else:
+        st.info("Line graph needs a spending measure and a category column.")
+    st.markdown("---")
+
+# --------------------------- 4. Scatter plot ---------------------------
+
+if "Scatter Plot" in selected_visuals:
+    st.subheader("🔵 Relationship Analysis — Scatter Plot")
+    if len(available_numeric) >= 2:
+        c1, c2, c3 = st.columns(3)
+        default_x = income_col if income_col in available_numeric else available_numeric[0]
+        default_y = total_col if total_col in available_numeric and total_col != default_x else next((c for c in available_numeric if c != default_x), available_numeric[1])
+        x_col = c1.selectbox("X-axis variable", available_numeric, index=available_numeric.index(default_x), format_func=pretty, key="scatter_x")
+        y_choices = [c for c in available_numeric if c != x_col]
+        y_col = c2.selectbox("Y-axis variable", y_choices, index=y_choices.index(default_y) if default_y in y_choices else 0, format_func=pretty, key="scatter_y")
+        color_choices = [NO_COLUMN] + available_categories
+        color_col = c3.selectbox("Color by group", color_choices, format_func=lambda x: x if x == NO_COLUMN else pretty(x), key="scatter_color")
+        fig = px.scatter(filtered, x=x_col, y=y_col, color=None if color_col == NO_COLUMN else color_col, hover_data=available_categories[:3], trendline="ols" if len(filtered) >= 3 else None, title=f"{pretty(y_col)} vs {pretty(x_col)}", color_discrete_sequence=COLORS, opacity=0.75)
+        show_chart(fig, "scatter_chart")
+        corr = filtered[[x_col, y_col]].corr().iloc[0, 1]
+        if pd.notna(corr):
+            st.caption(f"Pearson correlation between {pretty(x_col)} and {pretty(y_col)}: **{corr:.3f}**")
+    else:
+        st.info("Scatter plot needs at least two numeric columns.")
+    st.markdown("---")
+
+# --------------------------- 5. Radar chart ---------------------------
+
+if "Radar Chart" in selected_visuals:
+    st.subheader("🕸️ Group Comparison — Radar Chart")
+    if available_spending and available_categories:
+        c1, c2 = st.columns(2)
+        group_col = c1.selectbox("Group students by", available_categories, format_func=pretty, key="radar_group")
+        measures = c2.multiselect("Spending categories", available_spending, default=available_spending[:6], format_func=pretty, key="radar_measures")
+        if measures:
+            radar_data = filtered.groupby(group_col, observed=True)[measures].mean()
+            fig = go.Figure()
+            for group_name, row in radar_data.iterrows():
+                labels = [pretty(c) for c in measures]
+                values = row.fillna(0).tolist()
+                fig.add_trace(go.Scatterpolar(r=values + values[:1], theta=labels + labels[:1], fill="toself", name=str(group_name)))
+            fig.update_layout(polar=dict(radialaxis=dict(visible=True)), title=f"Average spending profile by {pretty(group_col)}")
+            show_chart(fig, "radar_chart")
+        else:
+            st.info("Select at least one spending category.")
+    else:
+        st.info("Radar chart needs spending and category columns.")
+    st.markdown("---")
+
+# --------------------------- 6. Histogram ---------------------------
+
+if "Histogram" in selected_visuals:
+    st.subheader("📶 Spending Distribution — Histogram")
+    if available_numeric:
+        chosen = st.selectbox("Choose numeric variable", available_numeric, format_func=pretty, key="hist_variable")
+        bins = st.slider("Number of bins", 5, 60, 20, key="hist_bins")
+        fig = px.histogram(filtered, x=chosen, nbins=bins, marginal="rug", title=f"Distribution of {pretty(chosen)}", color_discrete_sequence=COLORS)
+        show_chart(fig, "histogram")
+    else:
+        st.info("No numeric columns are available.")
+    st.markdown("---")
+
+# --------------------------- 7. Box plot ---------------------------
+
+if "Box Plot" in selected_visuals:
+    st.subheader("📦 Spending Variation — Box Plot")
+    if available_numeric:
+        c1, c2 = st.columns(2)
+        measure = c1.selectbox("Numeric measure", available_numeric, format_func=pretty, key="box_measure")
+        group_choices = [NO_COLUMN] + available_categories
+        group = c2.selectbox("Group by (optional)", group_choices, format_func=lambda x: x if x == NO_COLUMN else pretty(x), key="box_group")
+        fig = px.box(filtered, x=None if group == NO_COLUMN else group, y=measure, points="outliers", color=None if group == NO_COLUMN else group, title=f"Distribution of {pretty(measure)}", color_discrete_sequence=COLORS)
+        show_chart(fig, "box_plot")
+    else:
+        st.info("No numeric columns are available.")
+    st.markdown("---")
+
+# --------------------------- 8. Violin plot ---------------------------
+
+if "Violin Plot" in selected_visuals:
+    st.subheader("🎻 Spending Density — Violin Plot")
+    if available_numeric:
+        c1, c2 = st.columns(2)
+        measure = c1.selectbox("Numeric measure", available_numeric, format_func=pretty, key="violin_measure")
+        group_choices = [NO_COLUMN] + available_categories
+        group = c2.selectbox("Group by (optional)", group_choices, format_func=lambda x: x if x == NO_COLUMN else pretty(x), key="violin_group")
+        fig = px.violin(filtered, x=None if group == NO_COLUMN else group, y=measure, color=None if group == NO_COLUMN else group, box=True, points="outliers", title=f"Distribution density of {pretty(measure)}", color_discrete_sequence=COLORS)
+        show_chart(fig, "violin_plot")
+    else:
+        st.info("No numeric columns are available.")
+    st.markdown("---")
+
+# --------------------------- 9. Area chart ---------------------------
+
+if "Area Chart" in selected_visuals:
+    st.subheader("🏔️ Spending Composition — Area Chart")
+    if available_spending and available_categories:
+        c1, c2 = st.columns(2)
+        group = c1.selectbox("X-axis group", available_categories, format_func=pretty, key="area_group")
+        measures = c2.multiselect("Spending categories", available_spending, default=available_spending[:5], format_func=pretty, key="area_measures")
+        if measures:
+            area_data = filtered.groupby(group, observed=True)[measures].mean().reset_index()
+            long = area_data.melt(id_vars=group, var_name="Category", value_name="Average spending")
+            long[group] = long[group].astype(str)
+            fig = px.area(long, x=group, y="Average spending", color="Category", title=f"Average spending composition by {pretty(group)}", color_discrete_sequence=COLORS)
+            show_chart(fig, "area_chart")
+        else:
+            st.info("Select at least one spending category.")
+    else:
+        st.info("Area chart needs spending and category columns.")
+    st.markdown("---")
+
+# --------------------------- 10. Treemap ---------------------------
+
+if "Treemap" in selected_visuals:
+    st.subheader("🌳 Spending Composition — Treemap")
+    if available_spending:
+        tree_data = filtered[available_spending].sum().clip(lower=0).reset_index()
+        tree_data.columns = ["Category", "Spending"]
+        tree_data = tree_data[tree_data["Spending"] > 0]
+        if not tree_data.empty:
+            tree_data["Category"] = tree_data["Category"].map(pretty)
+            fig = px.treemap(tree_data, path=["Category"], values="Spending", title="Total spending by category", color="Spending", color_continuous_scale="Blues")
+            show_chart(fig, "treemap")
+        else:
+            st.info("No positive spending values are available.")
+    else:
+        st.info("No spending columns are selected.")
+    st.markdown("---")
+
+# --------------------------- 11. Correlation heatmap ---------------------------
+
+if "Correlation Heatmap" in selected_visuals:
+    st.subheader("🔥 Variable Relationships — Correlation Heatmap")
+    if len(available_numeric) >= 2:
+        corr_data = filtered[available_numeric].corr(numeric_only=True)
+        fig = px.imshow(corr_data, text_auto=".2f", aspect="auto", color_continuous_scale="RdBu_r", zmin=-1, zmax=1, title="Correlation matrix of numeric variables")
+        show_chart(fig, "correlation_heatmap", height=560)
+    else:
+        st.info("Heatmap needs at least two numeric columns.")
+    st.markdown("---")
+
+# --------------------------- Data preview and export ---------------------------
+
+st.subheader("📋 Filtered Survey Data")
+st.caption("Preview the records that match your current filters.")
+
+st.dataframe(filtered, use_container_width=True, height=350)
+
+csv_data = filtered.to_csv(index=False).encode("utf-8-sig")
+st.download_button(
+    "⬇️ Download filtered data (CSV)",
+    data=csv_data,
+    file_name="filtered_student_spending_data.csv",
+    mime="text/csv",
+)
+
+st.success("Dashboard loaded. Use the sidebar to change filters and choose visualizations.")
