@@ -403,6 +403,16 @@ VISUALS = [
     "Treemap",
     "Correlation Heatmap",
     "Funnel Chart",
+    "100% Stacked Bar Chart",
+    "Sunburst Chart",
+    "Strip Plot",
+    "ECDF Plot",
+    "Density Contour Plot",
+    "Scatter Matrix",
+    "Parallel Categories",
+    "Waterfall Chart",
+    "Lollipop Chart",
+    "Top Categories Chart",
 ]
 
 selected_visuals = st.sidebar.multiselect(
@@ -474,7 +484,12 @@ for start in range(0, len(kpis), 4):
     for column, (label, value) in zip(columns, current):
         column.metric(label, value)
 
-st.caption(f"Dataset: {source_name}  •  {len(df):,} total records  •  {len(filtered):,} filtered records")
+st.caption(f"Dataset: {source_name}  •  {len(df):,} total records  •  {len(filtered):,} filtered records  •  {len(df.columns):,} survey questions/columns")
+with st.expander("ℹ️ About this survey dataset", expanded=False):
+    st.write("This dashboard is designed for the University Student Spending Behavior in Bangladesh survey. It automatically detects numeric and categorical responses from the Google Forms Excel/CSV export.")
+    st.write("For the most accurate results, export responses directly from Google Forms to Excel (.xlsx) or CSV and upload that file in the sidebar.")
+    st.write("Detected columns:")
+    st.write(", ".join(pretty(c) for c in df.columns))
 st.markdown("---")
 
 # ============================== SHARED CHART CONTROLS ==============================
@@ -551,20 +566,4 @@ if "Donut Chart" in selected_visuals:
         if not totals.empty:
             fig = px.pie(names=[pretty(x) for x in totals.index], values=totals.values, hole=0.55, title="Share of total spending by category", color_discrete_sequence=COLORS)
             fig.update_traces(textposition="inside", textinfo="percent+label")
-            render_chart(fig, "chart_donut")
-        else:
-            show_empty("No positive spending values are available.")
-    else:
-        show_empty("Select spending categories in Column Mapping.")
-    st.markdown("---")
-
-# ============================== 4. PIE ==============================
-
-if "Pie Chart" in selected_visuals:
-    st.subheader("🥧 Pie Chart — Student Distribution")
-    if category_measures:
-        group = category_selector("Choose student characteristic", "pie_group")
-        counts = filtered[group].value_counts().reset_index()
-        counts.columns = ["Group", "Respondents"]
-        fig = px.pie(counts, names="Group", values="Respondents", title=f"Respondents by {pretty(group)}", color_discrete_sequence=COLORS)
-        fig.update_traces(textposition="inside", textinfo="percen
+            re
