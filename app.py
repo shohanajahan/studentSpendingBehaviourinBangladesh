@@ -33,7 +33,15 @@ st.set_page_config(layout="wide", page_title="Interactive Analytics Dashboard", 
 st.markdown(
     """
     <style>
-    /* সাইডবারের লেখা কালো করার জন্য */
+    /* মূল ব্যাকগ্রাউন্ড এবং সাইডবার সবসময় সাদা/হালকা রাখার জন্য */
+    [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+        background-color: #FFFFFF !important;
+        color: #000000 !important;
+    }
+    [data-testid="stSidebar"] {
+        background-color: #F0F2F6 !important;
+    }
+    /* সাইডবারের সাধারণ লেখা কালো করার জন্য */
     [data-testid="stSidebar"] p,
     [data-testid="stSidebar"] span,
     [data-testid="stSidebar"] label,
@@ -42,17 +50,19 @@ st.markdown(
     [data-testid="stSidebar"] h3,
     [data-testid="stSidebar"] small {
         color: #000000 !important;
-        opacity: 1 !important;
     }
-    [data-testid="stSidebar"] [data-baseweb="select"] * {
-        color: #ffffff !important;
+    /* কালো ইনপুট বক্স এবং ড্রপডাউনের ভেতরের লেখা সাদা রাখার জন্য */
+    [data-testid="stFileUploaderDropzone"],
+    [data-testid="stFileUploaderDropzone"] *,
+    [data-baseweb="select"] > div,
+    [data-baseweb="select"] span,
+    [data-baseweb="select"] input {
+        color: #FFFFFF !important;
     }
-
-    /* সব চার্টের (Plotly) ভেতরের অক্ষ, লেজেন্ড এবং লেবেলের লেখা গাঢ় কালো করার জন্য */
+    /* চার্টের লেখা কালো রাখার জন্য */
     .js-plotly-plot .plotly text {
         fill: #000000 !important;
         color: #000000 !important;
-        opacity: 1 !important;
     }
     </style>
     """,
